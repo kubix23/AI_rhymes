@@ -3,15 +3,17 @@ import random
 import re
 from pprint import pprint
 
+import numpy as np
 import torch
 import torch.nn as nn
 from torch.utils.data import Dataset, DataLoader
-from transformers import BertTokenizer, BertForMaskedLM
+from transformers import BertTokenizer, BertForMaskedLM, AutoTokenizer, AutoModel, AutoModelForMaskedLM
 from tqdm import tqdm
 
 from RhymesScorer.score import score
 
-device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+# device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+device = torch.device('cpu')
 
 def myscore(x: str) -> float|int:
     """
@@ -44,7 +46,7 @@ def myscore(x: str) -> float|int:
     """
     return sum(sum(score(x, type="advanced", threshold = 0),[]))
 
-def mask_random_words(text: str, num_masks: int=1) -> tuple[str, list[str]]:
+def mask_random_words(text: str, mask_token:str, num_masks: int=1) -> tuple[str, list[str]]:
     """
     Randomly masks a specified number of words in the input text.
 
@@ -86,11 +88,11 @@ def mask_random_words(text: str, num_masks: int=1) -> tuple[str, list[str]]:
     ('[MASK] is a simple [MASK] sentence.', ['This', 'test'])
     """
     tokens = re.split(r'(\s+)', text)
-    word_indices = [i for i, tok in enumerate(tokens) if tok.strip() != "" and not tok.isspace()]
+    word_indices = [i for i, tok in enumerate(tokens) if tok.strip() != ""]
     mask_positions = random.sample(word_indices[:100], num_masks)
     labels = [tokens[i] for i in mask_positions]
     for pos in mask_positions:
-        tokens[pos] = "[MASK]"
+        tokens[pos] = mask_token
     return "".join(tokens), labels
 
 class TextDataset(Dataset):
@@ -147,11 +149,14 @@ class TextDataset(Dataset):
     - The class prints progress messages when creating masked and tokenized data.
     """
     def __init__(self, texts, tokenizer, num_masks=1):
-        self.texts = [i[0] for i in texts]
+        self.texts = [i[0].replace("\n","<NL>") for i in texts]
         self.tokenizer = tokenizer
         self.num_masks = num_masks
         self.scoredTexts = [float(i[1]) for i in texts]
-        self.maskedText = [mask_random_words(self.texts[idx],self.num_masks) for idx in range(len(self.texts))]
+        self.maskedText = [
+            mask_random_words(self.texts[idx], tokenizer.mask_token, self.num_masks)
+            for idx in range(len(self.texts))
+        ]
         print("maskedText created")
         self.tokenizerMaskedText = [
             (self.tokenizer(
@@ -189,68 +194,6 @@ class TextDataset(Dataset):
             "tokens": tokens,
             "tokens_masked": tokens_masked,
         }
-
-def mask_tokens(inputs, tokenizer, mlm_probability: float=0.15):
-    """
-   Prepare masked tokens and corresponding labels for masked language modeling (MLM).
-
-   This function randomly selects input tokens to be masked according to
-   `mlm_probability`, applies the standard BERT-style masking strategy,
-   and produces labels suitable for loss computation.
-
-   Masking strategy:
-   - With probability `mlm_probability`, a token is selected for masking.
-   - Of the selected tokens:
-       * 80% are replaced with the tokenizer's mask token.
-       * 10% are replaced with a random token.
-       * 10% remain unchanged.
-   - Tokens that are not selected for masking have their labels set to -100
-     so they are ignored by the loss function.
-
-   Parameters
-   ----------
-   inputs : torch.Tensor
-       Tensor of token IDs with shape `(batch_size, sequence_length)`.
-       This tensor is modified in-place and returned as masked inputs.
-   tokenizer : transformers.PreTrainedTokenizer
-       Tokenizer used to identify special tokens and the mask token ID.
-   mlm_probability : float, optional
-       Probability of masking each token (default is 0.15).
-
-   Returns
-   -------
-   tuple[torch.Tensor, torch.Tensor]
-       A tuple containing:
-       - masked_inputs : torch.Tensor
-           Input tensor with tokens masked according to the MLM strategy.
-       - labels : torch.Tensor
-           Tensor of the same shape as `inputs`, where masked token positions
-           contain the original token IDs and unmasked positions are set to -100.
-
-   Notes
-   -----
-   - Special tokens (e.g., [CLS], [SEP], [PAD]) are never masked.
-   - The returned `labels` tensor is intended to be used with
-     `torch.nn.CrossEntropyLoss(ignore_index=-100)`.
-   - This implementation follows the original BERT masking procedure.
-   """
-    labels = inputs.clone()
-    probability_matrix = torch.full(labels.shape, mlm_probability)
-    special_tokens_mask = [
-        tokenizer.get_special_tokens_mask(val, already_has_special_tokens=True) for val in labels.tolist()
-    ]
-    probability_matrix.masked_fill_(torch.tensor(special_tokens_mask, dtype=torch.bool), value=0.0)
-    masked_indices = torch.bernoulli(probability_matrix).bool()
-    labels[~masked_indices] = -100  # We only compute loss on masked tokens
-
-    indices_replaced = torch.bernoulli(torch.full(labels.shape, 0.8)).bool() & masked_indices
-    inputs[indices_replaced] = tokenizer.convert_tokens_to_ids(tokenizer.mask_token)
-
-    indices_random = torch.bernoulli(torch.full(labels.shape, 0.5)).bool() & masked_indices & ~indices_replaced
-    random_words = torch.randint(len(tokenizer), labels.shape, dtype=torch.long, device=labels.device)
-    inputs[indices_random] = random_words[indices_random]
-
-    return inputs, labels
 
 def train(model, dataloader, optimizer, criterion, tokenizer, epochs: int):
     """
@@ -301,11 +244,10 @@ def train(model, dataloader, optimizer, criterion, tokenizer, epochs: int):
     for epoch in range(epochs):
         total_loss = 0
         for batch in tqdm(dataloader, desc=f"Epoch {epoch + 1}"):
-            inputs = batch["tokens"]['input_ids'].squeeze(1).to(device)
-            attention_mask = batch["tokens"]['attention_mask'].squeeze(1).to(device)
-            inputs, labels = mask_tokens(inputs, tokenizer)
+            inputs = batch["tokens_masked"][0]['input_ids'].squeeze(1).to(device)
+            attention_mask = batch["tokens_masked"][0]['attention_mask'].squeeze(1).to(device)
             outputs = model(inputs, attention_mask=attention_mask)
-            loss = criterion(outputs.logits.view(-1, len(tokenizer)), labels.view(-1))
+            loss = criterion(outputs.logits.view(-1, len(tokenizer)), batch["tokens_masked"][1].view(-1))
             total_loss += loss.item()
             optimizer.zero_grad()
             loss.backward()
@@ -374,35 +316,45 @@ def reinforceTrain(model, dataloader, tokenizer, optimizer, epochs: int = 10):
         reward_list = []
         for prompt in tqdm(dataloader, desc=f"Epoch {epoch + 1}"):
             inputs = prompt["tokens_masked"][0]['input_ids'].squeeze(1).to(device)
+
             attention_mask = prompt["tokens_masked"][0]['attention_mask'].squeeze(1).to(device)
+            outputs = model(inputs, attention_mask=attention_mask).logits
 
-            outputs = model(inputs, attention_mask=attention_mask).logits.view(-1,len(tokenizer))
-
-            mask_token_index = inputs.view(-1) == tokenizer.mask_token_id
-            masked_logits = outputs[mask_token_index]
+            mask_token_index = (inputs == tokenizer.mask_token_id).nonzero(as_tuple=False)
+            masked_logits = outputs[mask_token_index[:,0],mask_token_index[:,1]]
 
             probs = torch.softmax(masked_logits, dim=-1)
             dist = torch.distributions.Categorical(probs)
 
             actions = dist.sample()
-
             new_inputs = inputs.clone()
-            new_inputs.view(-1)[mask_token_index] = actions
-            decoded = [tokenizer.decode(seq, skip_special_tokens=True) for seq in new_inputs.view(inputs.shape)]
+            new_inputs[mask_token_index[:,0],mask_token_index[:,1]] = actions
+            decoded = [tokenizer.decode(seq).split(tokenizer.sep_token)[0].split(tokenizer.cls_token)[1].replace("<NL>", "\n") for seq in new_inputs.view(inputs.shape)]
             rewards = torch.tensor(
                 [myscore(text) for text in decoded],
                 device=device
             )
 
-            log_probs = dist.log_prob(actions).view(inputs.shape[0], -1).sum(dim=1)
-            entropy = dist.entropy().view(inputs.shape[0], -1).sum(dim=1)
-            advantage = (rewards - rewards.mean().detach())
-            num_masks = mask_token_index.view(inputs.shape[0], -1).sum(dim=1).clamp(min=1)
-            policy_loss = log_probs / num_masks
-            loss = -(
-                    policy_loss * advantage
-                    + 0.05 * entropy
-            ).mean()
+            log_probs = dist.log_prob(actions)
+            entropy = dist.entropy()
+
+            log_probs_per_seq = torch.zeros(inputs.shape[0], device=device)
+            entropy_per_seq = torch.zeros(inputs.shape[0], device=device)
+
+            seq_ids = mask_token_index[:, 0]
+
+            log_probs_per_seq.index_add_(0, seq_ids, log_probs)
+            entropy_per_seq.index_add_(0, seq_ids, entropy)
+
+            mask_per_seq = torch.zeros(inputs.shape[0], device=device)
+            mask_per_seq.index_add_(0, seq_ids, torch.ones_like(seq_ids, dtype=torch.float))
+            mask_per_seq = mask_per_seq.clamp(min=1)
+            advantage = rewards - rewards.mean().detach()
+
+            entropy_norm = entropy_per_seq / mask_per_seq
+            log_probs_norm = log_probs_per_seq / mask_per_seq
+
+            loss = -(log_probs_norm * advantage).mean() - 0.05 * entropy_norm.mean()
 
             optimizer.zero_grad()
             loss.backward()
@@ -453,11 +405,10 @@ def evaluate(model, dataloader, criterion, tokenizer):
     total_loss = 0
     with torch.no_grad():
         for batch in tqdm(dataloader, desc="Evaluating"):
-            inputs = batch["tokens"]['input_ids'].squeeze(1).to(device)
+            inputs = batch["tokens_masked"][0]['input_ids'].squeeze(1).to(device)
             attention_mask = batch["tokens"]['attention_mask'].squeeze(1).to(device)
-            inputs, labels = mask_tokens(inputs, tokenizer)
             outputs = model(inputs, attention_mask=attention_mask)
-            loss = criterion(outputs.logits.view(-1, len(tokenizer)), labels.view(-1))
+            loss = criterion(outputs.logits.view(-1, len(tokenizer)), batch["tokens_masked"][1].view(-1))
             total_loss += loss.item()
     return total_loss / len(dataloader)
 
@@ -523,19 +474,28 @@ def reinforceEvaluate(model, dataloader, tokenizer):
             probs = torch.softmax(masked_logits, dim=-1)
             dist = torch.distributions.Categorical(probs)
             actions = dist.sample()
-            log_probs = dist.log_prob(actions)
 
             new_inputs = inputs.clone()
             new_inputs.view(-1)[mask_token_index] = actions
-            decoded = [tokenizer.decode(seq, skip_special_tokens=True) for seq in new_inputs.view(inputs.shape)]
+
+            decoded = [
+                tokenizer.decode(seq).split(tokenizer.sep_token)[0].split(tokenizer.cls_token)[1].replace("<NL>", "\n")
+                for seq in new_inputs.view(inputs.shape)
+            ]
+
             rewards = torch.tensor(
                 [myscore(text) for text in decoded],
                 dtype=torch.float32,
                 device=device
             )
+            log_probs = dist.log_prob(actions).sum()
+            entropy = dist.entropy().sum()
+            advantage = (rewards - rewards.mean())
+            num_masks = mask_token_index.sum().clamp(min=1)
+            policy_loss = log_probs / num_masks
             loss = -(
-                    log_probs.view(inputs.shape[0], -1).sum(dim=1) *
-                    (rewards - prompt["tokens_masked"][0]["reward"])
+                    policy_loss * advantage
+                    + 0.05 * entropy
             ).mean()
             total_loss += loss
             total_rewards.append(prompt["tokens_masked"][0]["reward"])
@@ -581,14 +541,15 @@ def loadModelTokenizer(path:str, new: bool=True):
     """
 
     if new:
-        model = BertForMaskedLM.from_pretrained(path).to(device)
-        tokenizer = BertTokenizer.from_pretrained(path)
-        token = {'\n'} - set(tokenizer.vocab.keys())
-        tokenizer.add_tokens(list(token))
+        model = AutoModelForMaskedLM.from_pretrained(path).to(device)
+        tokenizer = AutoTokenizer.from_pretrained(path)
+        tokenizer.add_special_tokens({
+            "additional_special_tokens": ["<NL>"]
+        })
         model.resize_token_embeddings(len(tokenizer))
     else:
-        model = BertForMaskedLM.from_pretrained(path).to(device)
-        tokenizer = BertTokenizer.from_pretrained(path)
+        model = AutoModelForMaskedLM.from_pretrained(path).to(device)
+        tokenizer = AutoTokenizer.from_pretrained(path)
     print("Tokenizer loaded, Model Loaded")
     return model, tokenizer
 
@@ -702,37 +663,39 @@ def loadRhymes(path_scores_rhymes:str, path_rhymes: str, load_num: int = None) -
 
 def main():
     model, tokenizer = loadModelTokenizer("dkleczek/bert-base-polish-cased-v1", new=True)
-    # model, tokenizer = loadModelTokenizer("./mlm_pretrained_model_from_scratch", new=False)
+    # model, tokenizer = loadModelTokenizer("./test2", new=False)
 
-    # text_list = loadPoems(
-    #     "E:/Projects/IUI/scoresPoetry",
-    #     "E:/Projects/IUI/Polish_poetry/",
-    #     700
-    # )
-
-    text_list = loadRhymes(
-        "E:/Projects/IUI/scoresRhymes",
-        "E:/Projects/IUI/rhymes.csv",
-        100
+    text_list = loadPoems(
+        "E:/Projects/IUI/scoresPoetry1",
+        "E:/Projects/IUI/Polish_poetry/",
+        512
+        # 1402
+        # 1437
     )
-
-    optimizer = torch.optim.AdamW(model.parameters(), lr=5e-7)
-    criterion = nn.CrossEntropyLoss()
+    # text_list = loadRhymes(
+    #     "E:/Projects/IUI/scoresRhymes",
+    #     "E:/Projects/IUI/rhymes.csv",
+    #     20
+    # )
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-6)
     dataset = TextDataset(text_list, tokenizer, 1)
     dataloader = DataLoader(dataset, batch_size=4, shuffle=True)
 
-    train(model, dataloader, optimizer, criterion, tokenizer, epochs=18)
-    eval_loss = evaluate(model, dataloader, criterion, tokenizer)
-    print(f"Evaluation Loss: {eval_loss}")
+    # criterion = nn.CrossEntropyLoss()
+    # train(model, dataloader, optimizer, criterion, tokenizer, epochs=5)
+    # eval_loss = evaluate(model, dataloader, criterion, tokenizer)
+    # print(f"Evaluation Loss: {eval_loss}")
 
-    reinforceTrain(model, dataloader, tokenizer, optimizer,epochs=2000)
+    reinforceTrain(model, dataloader, tokenizer, optimizer,epochs=4)
     eval_loss, eval_rewards, eval_rewards_model = reinforceEvaluate(model, dataloader, tokenizer)
     print(f"Evaluation Loss: {eval_loss}")
     pprint(eval_rewards)
     pprint(eval_rewards_model)
+    print(f"Lepsze lub równe: {np.sum(np.array([i.cpu() for i in eval_rewards_model]) >= np.array([i.cpu() for i in eval_rewards]))} / {len(text_list)}")
+    print(f"Lepsze: {np.sum(np.array([i.cpu() for i in eval_rewards_model]) > np.array([i.cpu() for i in eval_rewards]))} / {len(text_list)}")
 
-    # model.save_pretrained("./mlm_pretrained_model_from_scratch")
-    # tokenizer.save_pretrained("./mlm_pretrained_model_from_scratch")
+    model.save_pretrained("./test2")
+    tokenizer.save_pretrained("./test2")
 
 if __name__ == "__main__":
     main()
