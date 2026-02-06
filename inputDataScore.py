@@ -19,10 +19,10 @@ from tqdm import tqdm
 from RhymesScorer.score import score
 
 POETRY_DIR = "E:/Projects/IUI/Polish_poetry/"
-OUT_FILE = "E:/Projects/IUI/scoresPoetry"
+OUT_FILE = "E:/Projects/IUI/scoresPoetry22"
 
 def myscore(x):
-    return sum(sum(score(x, type="advanced"),[]))
+    return sum(sum(score(x, type="advanced", threshold = 1),[]))
 num = 0
 
 def process_file(file):

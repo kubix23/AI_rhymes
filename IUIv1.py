@@ -5,9 +5,8 @@ from pprint import pprint
 
 import numpy as np
 import torch
-import torch.nn as nn
 from torch.utils.data import Dataset, DataLoader
-from transformers import BertTokenizer, BertForMaskedLM, AutoTokenizer, AutoModel, AutoModelForMaskedLM
+from transformers import AutoTokenizer, AutoModelForMaskedLM
 from tqdm import tqdm
 
 from RhymesScorer.score import score
@@ -44,7 +43,7 @@ def myscore(x: str) -> float|int:
     returns a one-level nested iterable (e.g. a list of lists)
     containing numeric values.
     """
-    return sum(sum(score(x, type="advanced", threshold = 0),[]))
+    return sum(sum(score(x, type="advanced", threshold = 1),[]))
 
 def mask_random_words(text: str, mask_token:str, num_masks: int=1) -> tuple[str, list[str]]:
     """
@@ -662,31 +661,34 @@ def loadRhymes(path_scores_rhymes:str, path_rhymes: str, load_num: int = None) -
     return text_list
 
 def main():
-    model, tokenizer = loadModelTokenizer("dkleczek/bert-base-polish-cased-v1", new=True)
-    # model, tokenizer = loadModelTokenizer("./test2", new=False)
+    model, tokenizer = loadModelTokenizer("allegro/herbert-large-cased", new=True)
+    # model, tokenizer = loadModelTokenizer("test_HerBert_test", new=False)
 
     text_list = loadPoems(
-        "E:/Projects/IUI/scoresPoetry1",
+        "E:/Projects/IUI/scoresPoetry22",
         "E:/Projects/IUI/Polish_poetry/",
-        512
+        # 53
+        264
         # 1402
         # 1437
     )
+
+
     # text_list = loadRhymes(
     #     "E:/Projects/IUI/scoresRhymes",
     #     "E:/Projects/IUI/rhymes.csv",
-    #     20
+    #     200
     # )
-    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-6)
-    dataset = TextDataset(text_list, tokenizer, 1)
-    dataloader = DataLoader(dataset, batch_size=4, shuffle=True)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-7 )
+    dataset = TextDataset(text_list, tokenizer, 15)
+    dataloader = DataLoader(dataset, batch_size=8)
 
     # criterion = nn.CrossEntropyLoss()
     # train(model, dataloader, optimizer, criterion, tokenizer, epochs=5)
     # eval_loss = evaluate(model, dataloader, criterion, tokenizer)
     # print(f"Evaluation Loss: {eval_loss}")
 
-    reinforceTrain(model, dataloader, tokenizer, optimizer,epochs=4)
+    reinforceTrain(model, dataloader, tokenizer, optimizer,epochs=6)
     eval_loss, eval_rewards, eval_rewards_model = reinforceEvaluate(model, dataloader, tokenizer)
     print(f"Evaluation Loss: {eval_loss}")
     pprint(eval_rewards)
@@ -694,8 +696,8 @@ def main():
     print(f"Lepsze lub równe: {np.sum(np.array([i.cpu() for i in eval_rewards_model]) >= np.array([i.cpu() for i in eval_rewards]))} / {len(text_list)}")
     print(f"Lepsze: {np.sum(np.array([i.cpu() for i in eval_rewards_model]) > np.array([i.cpu() for i in eval_rewards]))} / {len(text_list)}")
 
-    model.save_pretrained("./test2")
-    tokenizer.save_pretrained("./test2")
+    model.save_pretrained("./test_HerBert_minus_same_word")
+    tokenizer.save_pretrained("./test_HerBert_minus_same_word")
 
 if __name__ == "__main__":
     main()

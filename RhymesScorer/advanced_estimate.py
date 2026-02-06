@@ -41,7 +41,8 @@ def advanced_estimate(text: str, threshold = 0):
             score = 10 - 10*mul
         elif (len(word_source["word"]) > 1
               or (word_source["word_num"] == 0 and word_target["word_num"] == 0)):
-            score = 1
+            # score = 1
+            score = -5
         else:
             score = 0
         return score
@@ -55,8 +56,8 @@ def advanced_estimate(text: str, threshold = 0):
                         "word": word_target["word"],
                         "rhyme_source": rhyme["rhyme_source"],
                         "rhyme_target": rhyme["rhyme_target"],
-                        "distance_word": pronunciation_distance(word_source["word"], word_target["word"]),
-                        "distance_rhyme": pronunciation_distance(rhyme["rhyme_source"], rhyme["rhyme_target"]),
+                        # "distance_word": pronunciation_distance(word_source["word"], word_target["word"]),
+                        # "distance_rhyme": pronunciation_distance(rhyme["rhyme_source"], rhyme["rhyme_target"]),
                         "score": advanced_score(rhyme, word_source, word_target),
                     }
                     for word_source, word_target in group
